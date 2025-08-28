@@ -1,0 +1,247 @@
+use actix_web::{web, App, HttpResponse, HttpServer, Responder};
+use oracle::Connection;
+use oracle::Error;
+use r2d2::Pool;
+use r2d2_oracle::OracleConnectionManager;
+use serde_json::{Value, from_str};
+use serde_json::json;
+use std::env;
+use serde::Deserialize;
+
+#[actix_web::main]
+async fn main() -> std::io::Result<()> {
+    env_logger::init();
+    dotenv::dotenv().ok(); // Load environment variables from .env file
+
+    // Initialize DB pool
+    let db_url = "Test";
+    let pool = init_db_pool(&db_url);
+
+    println!(
+        "Server is starting at http://{}:{}",
+        "127.0.0.1", "8080"
+    );
+
+    HttpServer::new(move || {
+        App::new()
+            .app_data(web::Data::new(pool.clone()))
+            .route("/get-user-count", web::get().to(get_user_count))
+            .route("/get-all-user", web::get().to(get_all_user))
+            .route("/insert_user", web::post().to(insert_user))
+            .route("/update_user", web::post().to(update_user))
+            .route("/user/{id}", web::get().to(get_user_by_id))
+            .route("/delete-user/{id}", web::delete().to(delete_user_by_id))
+
+
+
+
+
+        // .route("/insert_user", web::get().to(insert_user))
+    })
+        .bind("127.0.0.1:8080")?
+        .run()
+        .await
+}
+
+fn init_db_pool(db_url: &str) -> Pool<OracleConnectionManager> {
+    let manager = OracleConnectionManager::new("teamTestAdmin", "teamTest001", "10.224.224.211:1521/teamTestDb");
+    Pool::builder()
+        .max_size(10)
+        .build(manager)
+        .expect("Failed to create pool")
+}
+
+async fn get_user_count(pool: web::Data<Pool<OracleConnectionManager>>) -> impl Responder {
+    let conn = match pool.get() {
+        Ok(conn) => conn,
+        Err(e) => {
+            eprintln!("Error getting connection from pool: {}", e);
+            return HttpResponse::InternalServerError().json(json!({"error": "Failed to get database connection"}));
+        }
+    };
+
+    let sql = "SELECT PKG_USER.GET_USER_COUNT() FROM DUAL";
+    match conn.query_row(sql, &[]) {
+        Ok(row) => {
+            let count: i64 = row.get(0).unwrap_or(0); // let count: i64 = row.get(0).unwrap_or(0);
+            HttpResponse::Ok().json(json!({"user_count": count}))
+            //HttpResponse::Ok().json(json!({"user_name": count}))
+        }
+        Err(e) => {
+            eprintln!("Error executing query: {}", e);
+            HttpResponse::InternalServerError().json(json!({"error": "Failed to execute database query"}))
+        }
+    }
+}
+
+async fn get_all_user(pool: web::Data<Pool<OracleConnectionManager>>) -> impl Responder {
+    let conn = match pool.get() {
+        Ok(conn) => conn,
+        Err(e) => {
+            eprintln!("Error getting connection from pool: {}", e);
+            return HttpResponse::InternalServerError().json(json!({"error": "Failed to get database connection"}));
+        }
+    };
+
+    let sql = "SELECT PKG_USER.GET_All_USER() AS json_data FROM DUAL";
+
+    match conn.query_row(sql, &[]) {
+        Ok(row) => {
+            let json_data: String = match row.get(0) {
+                Ok(data) => data,
+                Err(e) => {
+                    eprintln!("Error retrieving JSON data: {}", e);
+                    return HttpResponse::InternalServerError().json(json!({"error": "Failed to retrieve JSON data"}));
+                }
+            };
+
+            let parsed_json: Value = match from_str(&json_data) {
+                Ok(val) => val,
+                Err(e) => {
+                    eprintln!("Error parsing JSON: {}", e);
+                    return HttpResponse::InternalServerError().json(json!({"error": "Failed to parse JSON"}));
+                }
+            };
+            HttpResponse::Ok().json(parsed_json)
+        }
+        Err(e) => {
+            eprintln!("Error executing query: {}", e);
+            HttpResponse::InternalServerError().json(json!({"error": "Failed to execute database query"}))
+        }
+    }
+}
+#[derive(Debug, Deserialize)]
+struct NewUserQuery {
+    username: String,
+    email: String,
+    password: String,
+}
+
+async fn insert_user(
+    pool: web::Data<Pool<OracleConnectionManager>>,
+    query: web::Query<NewUserQuery>,  // ✅ Accepts query parameters now
+) -> impl Responder {
+    let conn = match pool.get() {
+        Ok(conn) => conn,
+        Err(e) => {
+            return HttpResponse::InternalServerError().json(json!({"error": "DB connection failed"}));
+        }
+    };
+
+    let sql = "BEGIN PKG_USER.INSERT_USER(:1, :2, :3); END;";
+    match conn.execute(sql, &[&query.username, &query.email, &query.password]) {
+        Ok(_) => HttpResponse::Ok().json(json!({"message": "User inserted successfully"})),
+        Err(e) => HttpResponse::InternalServerError().json(json!({"error": e.to_string()})),
+    }
+}
+
+#[derive(Debug, Deserialize)]
+struct UpdateUser {
+    id: i32,
+    username: String,
+    email: String,
+    password: String,
+}
+
+async fn update_user(
+    pool: web::Data<Pool<OracleConnectionManager>>,
+    user: web::Query<UpdateUser>,
+) -> impl Responder {
+    let conn = match pool.get() {
+        Ok(conn) => conn,
+        Err(e) => {
+            eprintln!("DB error: {}", e);
+            return HttpResponse::InternalServerError().json(json!({"error": "DB connection failed"}));
+        }
+    };
+
+    let sql = "BEGIN PKG_USER.UPDATE_USER(:1, :2, :3, :4); END;";
+
+    match conn.execute(sql, &[&user.id, &user.username, &user.email, &user.password]) {
+        Ok(_) => HttpResponse::Ok().json(json!({"message": "User updated successfully"})),
+        Err(e) => {
+            eprintln!("Update error: {}", e);
+            HttpResponse::InternalServerError().json(json!({
+                "error": "Failed to update user",
+                "details": format!("{}", e)
+            }))
+        }
+    }
+}
+
+async fn get_user_by_id(
+    pool: web::Data<Pool<OracleConnectionManager>>,
+    path: web::Path<i32>,  // user ID from URL
+) -> impl Responder {
+    let user_id = path.into_inner();
+
+    let conn = match pool.get() {
+        Ok(conn) => conn,
+        Err(e) => {
+            eprintln!("Connection error: {}", e);
+            return HttpResponse::InternalServerError().json(json!({"error": "Failed to connect to DB"}));
+        }
+    };
+
+    let sql = "SELECT PKG_USER.GET_USER_BY_ID(:1) AS json_data FROM DUAL";
+
+    match conn.query_row(sql, &[&user_id]) {
+        Ok(row) => {
+            let json_data: String = match row.get(0) {
+                Ok(data) => data,
+                Err(e) => {
+                    eprintln!("Data fetch error: {}", e);
+                    return HttpResponse::InternalServerError().json(json!({"error": "Error reading result"}));
+                }
+            };
+
+            match serde_json::from_str::<serde_json::Value>(&json_data) {
+                Ok(json_val) => HttpResponse::Ok().json(json_val),
+                Err(e) => {
+                    eprintln!("JSON parse error: {}", e);
+                    HttpResponse::InternalServerError().json(json!({"error": "Invalid JSON returned from DB"}))
+                }
+            }
+        }
+        Err(e) => {
+            eprintln!("Query execution error: {}", e);
+            HttpResponse::NotFound().json(json!({"error": "User not found"}))
+        }
+    }
+}
+
+async fn delete_user_by_id(
+    pool: web::Data<Pool<OracleConnectionManager>>,
+    path: web::Path<i32>,  // ID from route
+) -> impl Responder {
+    let user_id = path.into_inner();
+
+    let conn = match pool.get() {
+        Ok(conn) => conn,
+        Err(e) => {
+            eprintln!("DB connection error: {}", e);
+            return HttpResponse::InternalServerError().json(json!({"error": "Database connection failed"}));
+        }
+    };
+
+    let sql = "BEGIN PKG_USER.DELETE_USER_BY_ID(:1); END;";
+
+    match conn.execute(sql, &[&user_id]) {
+        Ok(_) => HttpResponse::Ok().json(json!({"message": "User deleted successfully"})),
+        Err(e) => {
+            eprintln!("Delete error: {}", e);
+            HttpResponse::InternalServerError().json(json!({
+                "error": "Failed to delete user",
+                "details": format!("{}", e)
+            }))
+        }
+    }
+}
+
+
+
+
+
+
+
+

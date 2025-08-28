@@ -1,0 +1,25 @@
+create or replace PACKAGE BODY PKG_AUTH AS
+
+  FUNCTION GET_USER_BY_NAME(client_name IN VARCHAR2, app_key IN VARCHAR2) RETURN CLOB IS
+    v_users CLOB;
+  BEGIN
+    SELECT JSON_OBJECT(
+             CLIENT_NAME VALUE CLIENT_NAME,
+             CLIENT_APP_KEY VALUE CLIENT_APP_KEY
+             RETURNING CLOB
+           )
+    INTO v_users
+    FROM AUTH_CHECKING 
+    WHERE CLIENT_NAME = client_name and CLIENT_APP_KEY = app_key  ; 
+    
+    RETURN v_users;
+  EXCEPTION
+    WHEN NO_DATA_FOUND THEN
+      RETURN {error: User not found};
+    WHEN OTHERS THEN
+      -- Optionally log the error for debugging
+      -- DBMS_OUTPUT.PUT_LINE(SQLERRM);
+      RETURN {error: Unexpected error};
+  END GET_USER_BY_NAME;
+
+END PKG_AUTH;

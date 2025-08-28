@@ -1,0 +1,360 @@
+use actix_web::{web, App, HttpResponse, HttpServer, Responder};
+// use oracle::Connection;
+// use oracle::Error;
+use r2d2::Pool;
+use r2d2_oracle::OracleConnectionManager;
+use serde_json::{Value, from_str};
+use serde_json::json;
+// use std::env;
+use serde::Deserialize;
+use lettre::{Message, SmtpTransport, Transport, transport::smtp::authentication::Credentials};
+// use lettre::message::Mailbox;
+
+#[actix_web::main]
+async fn main() -> std::io::Result<()> {
+    env_logger::init();
+    dotenv::dotenv().ok(); // Load environment variables from .env file
+
+    // Initialize DB pool
+    let _db_url = "Test";
+    let pool = init_db_pool(&_db_url);
+
+    println!(
+        "Server is starting at http://{}:{}",
+        "127.0.0.1", "8080"
+    );
+
+    HttpServer::new(move || {
+        App::new()
+            .app_data(web::Data::new(pool.clone()))
+            .route("/get-user-count", web::get().to(get_user_count))
+            .route("/get-all-user", web::get().to(get_all_user))
+            .route("/insert_user", web::post().to(insert_user))
+            .route("/update_user", web::post().to(update_user))
+            .route("/user/{id}", web::get().to(get_user_by_id))
+            .route("/delete-user/{id}", web::delete().to(delete_user_by_id))
+
+            .route("/sendEmailCAO", web::post().to(send_email_cao))
+
+
+
+
+
+        // .route("/insert_user", web::get().to(insert_user))
+    })
+        .bind("0.0.0.0:8080")?
+        .run()
+        .await
+}
+
+fn init_db_pool(db_url: &str) -> Pool<OracleConnectionManager> {
+    let manager = OracleConnectionManager::new("teamTestAdmin", "teamTest001", "10.224.224.211:1521/teamTestDb");
+    Pool::builder()
+        .max_size(2)
+        .build(manager)
+        .expect("Failed to create pool")
+}
+
+async fn get_user_count(pool: web::Data<Pool<OracleConnectionManager>>) -> impl Responder {
+    let conn = match pool.get() {
+        Ok(conn) => conn,
+        Err(e) => {
+            eprintln!("Error getting connection from pool: {}", e);
+            return HttpResponse::InternalServerError().json(json!({"error": "Failed to get database connection"}));
+        }
+    };
+
+    let sql = "SELECT PKG_USER.GET_USER_COUNT() FROM DUAL";
+    match conn.query_row(sql, &[]) {
+        Ok(row) => {
+            let count: i64 = row.get(0).unwrap_or(0); // let count: i64 = row.get(0).unwrap_or(0);
+            HttpResponse::Ok().json(json!({"user_count": count}))
+            //HttpResponse::Ok().json(json!({"user_name": count}))
+        }
+        Err(e) => {
+            eprintln!("Error executing query: {}", e);
+            HttpResponse::InternalServerError().json(json!({"error": "Failed to execute database query"}))
+        }
+    }
+}
+
+async fn get_all_user(pool: web::Data<Pool<OracleConnectionManager>>) -> impl Responder {
+    let conn = match pool.get() {
+        Ok(conn) => conn,
+        Err(e) => {
+            eprintln!("Error getting connection from pool: {}", e);
+            return HttpResponse::InternalServerError().json(json!({"error": "Failed to get database connection"}));
+        }
+    };
+
+    let sql = "SELECT PKG_USER.GET_All_USER() AS json_data FROM DUAL";
+
+    match conn.query_row(sql, &[]) {
+        Ok(row) => {
+            let json_data: String = match row.get(0) {
+                Ok(data) => data,
+                Err(e) => {
+                    eprintln!("Error retrieving JSON data: {}", e);
+                    return HttpResponse::InternalServerError().json(json!({"error": "Failed to retrieve JSON data"}));
+                }
+            };
+
+            let parsed_json: Value = match from_str(&json_data) {
+                Ok(val) => val,
+                Err(e) => {
+                    eprintln!("Error parsing JSON: {}", e);
+                    return HttpResponse::InternalServerError().json(json!({"error": "Failed to parse JSON"}));
+                }
+            };
+            HttpResponse::Ok().json(parsed_json)
+        }
+        Err(e) => {
+            eprintln!("Error executing query: {}", e);
+            HttpResponse::InternalServerError().json(json!({"error": "Failed to execute database query"}))
+        }
+    }
+}
+#[derive(Debug, Deserialize)]
+struct NewUserQuery {
+    username: String,
+    email: String,
+    password: String,
+}
+
+async fn insert_user(
+    pool: web::Data<Pool<OracleConnectionManager>>,
+    query: web::Query<NewUserQuery>,  // ✅ Accepts query parameters now
+) -> impl Responder {
+    let conn = match pool.get() {
+        Ok(conn) => conn,
+        Err(e) => {
+            return HttpResponse::InternalServerError().json(json!({"error": "DB connection failed"}));
+        }
+    };
+
+    let sql = "BEGIN PKG_USER.INSERT_USER(:1, :2, :3); END;";
+    match conn.execute(sql, &[&query.username, &query.email, &query.password]) {
+        Ok(_) => HttpResponse::Ok().json(json!({"message": "User inserted successfully"})),
+        Err(e) => HttpResponse::InternalServerError().json(json!({"error": e.to_string()})),
+    }
+}
+
+#[derive(Debug, Deserialize)]
+struct UpdateUser {
+    id: i32,
+    username: String,
+    email: String,
+    password: String,
+}
+
+async fn update_user(
+    pool: web::Data<Pool<OracleConnectionManager>>,
+    user: web::Query<UpdateUser>,
+) -> impl Responder {
+    let conn = match pool.get() {
+        Ok(conn) => conn,
+        Err(e) => {
+            eprintln!("DB error: {}", e);
+            return HttpResponse::InternalServerError().json(json!({"error": "DB connection failed"}));
+        }
+    };
+
+    let sql = "BEGIN PKG_USER.UPDATE_USER(:1, :2, :3, :4); END;";
+
+    match conn.execute(sql, &[&user.id, &user.username, &user.email, &user.password]) {
+        Ok(_) => HttpResponse::Ok().json(json!({"message": "User updated successfully"})),
+        Err(e) => {
+            eprintln!("Update error: {}", e);
+            HttpResponse::InternalServerError().json(json!({
+                "error": "Failed to update user",
+                "details": format!("{}", e)
+            }))
+        }
+    }
+}
+
+async fn get_user_by_id(
+    pool: web::Data<Pool<OracleConnectionManager>>,
+    path: web::Path<i32>,  // user ID from URL
+) -> impl Responder {
+    let user_id = path.into_inner();
+
+    let conn = match pool.get() {
+        Ok(conn) => conn,
+        Err(e) => {
+            eprintln!("Connection error: {}", e);
+            return HttpResponse::InternalServerError().json(json!({"error": "Failed to connect to DB"}));
+        }
+    };
+
+    let sql = "SELECT PKG_USER.GET_USER_BY_ID(:1) AS json_data FROM DUAL";
+
+    match conn.query_row(sql, &[&user_id]) {
+        Ok(row) => {
+            let json_data: String = match row.get(0) {
+                Ok(data) => data,
+                Err(e) => {
+                    eprintln!("Data fetch error: {}", e);
+                    return HttpResponse::InternalServerError().json(json!({"error": "Error reading result"}));
+                }
+            };
+
+            match serde_json::from_str::<serde_json::Value>(&json_data) {
+                Ok(json_val) => HttpResponse::Ok().json(json_val),
+                Err(e) => {
+                    eprintln!("JSON parse error: {}", e);
+                    HttpResponse::InternalServerError().json(json!({"error": "Invalid JSON returned from DB"}))
+                }
+            }
+        }
+        Err(e) => {
+            eprintln!("Query execution error: {}", e);
+            HttpResponse::NotFound().json(json!({"error": "User not found"}))
+        }
+    }
+}
+
+async fn delete_user_by_id(
+    pool: web::Data<Pool<OracleConnectionManager>>,
+    path: web::Path<i32>,  // ID from route
+) -> impl Responder {
+    let user_id = path.into_inner();
+
+    let conn = match pool.get() {
+        Ok(conn) => conn,
+        Err(e) => {
+            eprintln!("DB connection error: {}", e);
+            return HttpResponse::InternalServerError().json(json!({"error": "Database connection failed"}));
+        }
+    };
+
+    let sql = "BEGIN PKG_USER.DELETE_USER_BY_ID(:1); END;";
+
+    match conn.execute(sql, &[&user_id]) {
+        Ok(_) => HttpResponse::Ok().json(json!({"message": "User deleted successfully"})),
+        Err(e) => {
+            eprintln!("Delete error: {}", e);
+            HttpResponse::InternalServerError().json(json!({
+                "error": "Failed to delete user",
+                "details": format!("{}", e)
+            }))
+        }
+    }
+}
+
+
+
+#[derive(Debug, Deserialize)]
+struct SenderEmailInfo {
+    sender_email: String,
+    app_key: String,
+}
+
+#[derive(Debug, Deserialize)]
+struct CaoEmailQuery {
+    to_email: String,
+    subject: String,
+    body_html: String,
+}
+
+async fn send_email_cao(
+    pool: web::Data<Pool<OracleConnectionManager>>,
+    query: web::Query<CaoEmailQuery>,
+) -> impl Responder {
+    let conn = match pool.get() {
+        Ok(conn) => conn,
+        Err(_) => {
+            return HttpResponse::InternalServerError().json(json!({"error": "DB connection failed"}));
+        }
+    };
+
+    // Declare them before the match block
+    let (from_email, app_key) = match conn.query_row_as::<(String,)>(
+        "SELECT pkg_email.GET_SENDER_EMAIL() AS json_data FROM DUAL",
+        &[],
+    ) {
+        Ok((json_data,)) => {
+            println!("Sender Email JSON: {}", json_data);
+            let parsed: SenderEmailInfo = match serde_json::from_str(&json_data) {
+                Ok(p) => p,
+                Err(_) => {
+                    return HttpResponse::InternalServerError().json(json!({"error": "Invalid JSON format from DB"}));
+                }
+            };
+            (parsed.sender_email, parsed.app_key)
+        }
+        Err(e) => {
+            eprintln!("Error executing query: {}", e);
+            return HttpResponse::InternalServerError().json(json!({"error": "Failed to get sender email"}));
+        }
+    };
+
+    // Now safe to use
+    let to_email                = &query.to_email;
+    let to_email_subject_line   = &query.subject;
+    let to_email_body           = &query.body_html;
+
+    let email = Message::builder()
+        .from(from_email.parse().unwrap())
+        .to(to_email.parse().unwrap())
+        .subject(to_email_subject_line)
+        .body(to_email_body.clone())
+        .unwrap();
+
+    let creds = Credentials::new(from_email.clone(), app_key);
+
+    let mailer = SmtpTransport::relay("smtp.gmail.com")
+        .unwrap()
+        .credentials(creds)
+        .build();
+
+    match mailer.send(&email) {
+        Ok(_) => {
+            println!("Email sent successfully!");
+
+            // Insert log to DB
+            let conn = match pool.get() {
+                Ok(conn) => conn,
+                Err(_) => {
+                    return HttpResponse::InternalServerError()
+                        .json(json!({ "error": "DB connection failed (logging)" }));
+                }
+            };
+
+            let status = 1; // use i32, not String
+            let error_msg = "NO Error";
+
+            let log_sql = "BEGIN PKG_EMAIL.SAVE_EMAIL_SENDING_LOG(:1, :2, :3, :4, :5, :6, :7); END;";
+            match conn.execute(
+                log_sql,
+                &[
+                    to_email,
+                    &from_email,
+                    &query.subject,
+                    &query.body_html,
+                    &"Testing_122323".to_string(),
+                    &status,
+                    &error_msg.to_string(),
+                ],
+            ) {
+                Ok(_) => HttpResponse::Ok().json(json!({ "message": "Email sent and logged to DB" })),
+                Err(e) => HttpResponse::InternalServerError()
+                    .json(json!({ "error": format!("Email sent, but DB insert failed: {}", e) })),
+            }
+        }
+
+        Err(e) => {
+            eprintln!("Failed to send email: {:?}", e);
+            HttpResponse::InternalServerError()
+                .json(json!({ "error": format!("Failed to send email: {}", e) }))
+        }
+    }
+}
+
+
+
+
+
+
+
+

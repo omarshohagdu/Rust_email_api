@@ -1,0 +1,19 @@
+[package]
+name = "rust_oracle_api"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+actix-web = "4.5"
+oracle = "0.6.2"#This is rust-oracle
+r2d2 = "0.8.10"#oracle connection pool handler
+r2d2-oracle = "0.6.0"#Oracle support for the r2d2 connection pool.
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+dotenv = "0.15"
+chrono = "0.4"
+env_logger = "0.11.8"
+log = "0.4"         # Optional for logging
+lettre = "0.11"
+jsonwebtoken = "8.3"
+actix-web-httpauth = "0.8" # Added to fix Authorization<Bearer> error
